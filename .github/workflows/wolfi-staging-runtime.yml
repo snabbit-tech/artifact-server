@@ -24,3 +24,7 @@ jobs:
           docker run --rm --entrypoint /bin/sh wolfi-test -c 'grep -q "^ID=wolfi" /etc/os-release && test "$(id -u)" = 10001'
           docker run --rm wolfi-test --help
           docker run --rm --entrypoint node wolfi-test -e 'require("node:sqlite"); require("fs").accessSync("/var/lib/artifact-server", require("fs").constants.W_OK)'
+  full-verification:
+    uses: ./.github/workflows/ci.yml
+    with:
+      tier: release
