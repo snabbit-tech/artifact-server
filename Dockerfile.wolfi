@@ -1,0 +1,78 @@
+# syntax=docker/dockerfile:1.18@sha256:dabfc0969b935b2080555ace70ee69a5261af8a8f1b4df97b9e7fbcf6722eddf
+
+
+FROM asia-south1-docker.pkg.dev/snabbit-integration/wolfi-images/node-builder:24-r9@sha256:f6d0bb3920ba12307683a0fb38be6cbf45a78ce4dc9f16cb6219e96c8c0c5264 AS build
+
+ENV PNPM_HOME=/opt/pnpm
+ENV PATH=${PNPM_HOME}:${PATH} \
+    CI=true
+WORKDIR /build
+
+RUN npm install --global pnpm@10.34.3
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/web/package.json ./apps/web/package.json
+COPY patches ./patches
+RUN --mount=type=cache,id=artifact-server-pnpm,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --ignore-scripts
+
+COPY tsconfig.json tsconfig.build.json ./
+COPY apps/web ./apps/web
+COPY src ./src
+COPY scripts/local-package-metadata.mjs ./scripts/local-package-metadata.mjs
+
+RUN pnpm build \
+    && pnpm prune --prod --ignore-scripts \
+    && find dist \( -name '*.d.ts' -o -name '*.d.ts.map' \) -delete \
+    && node scripts/local-package-metadata.mjs prepare package.json package.release.json
+
+FROM asia-south1-docker.pkg.dev/snabbit-integration/wolfi-images/node-builder:24-r9@sha256:f6d0bb3920ba12307683a0fb38be6cbf45a78ce4dc9f16cb6219e96c8c0c5264 AS runtime-tools
+USER 0
+RUN apk --root /runtime --initdb --no-cache --no-scripts --repositories-file /etc/apk/repositories --keys-dir /etc/apk/keys add busybox=1.38.0-r4 tzdata \
+ && chroot /runtime /bin/busybox --install -s /bin \
+ && rm -f /runtime/etc/passwd /runtime/etc/group /runtime/etc/shadow /runtime/etc/os-release
+FROM asia-south1-docker.pkg.dev/snabbit-integration/wolfi-images/node-runtime:24-r9@sha256:3e99bb73c7295bb9c3b6aeb5dda8cd7e77a27dfbe447a4e59d75a7fbfca9cf6e AS runtime
+COPY --from=runtime-tools /runtime/ /
+USER 0
+
+ARG IMAGE_CREATED=""
+ARG IMAGE_REVISION="unknown"
+ARG IMAGE_SOURCE=""
+ARG IMAGE_SOURCE_TREE_CLEAN="false"
+ARG IMAGE_VERSION="0.0.0"
+
+LABEL org.opencontainers.image.created=${IMAGE_CREATED} \
+      org.opencontainers.image.description="Self-hosted server for publishing and versioning finished client-side artifacts" \
+      org.opencontainers.image.revision=${IMAGE_REVISION} \
+      org.opencontainers.image.source=${IMAGE_SOURCE} \
+      org.opencontainers.image.title="Artifact Server" \
+      org.opencontainers.image.version=${IMAGE_VERSION} \
+      org.artifactserver.image.source-tree-clean=${IMAGE_SOURCE_TREE_CLEAN}
+
+ENV ARTIFACT_SERVER_IMAGE_REVISION=${IMAGE_REVISION} \
+    HOME=/tmp \
+    NODE_ENV=production \
+    TMPDIR=/tmp
+
+WORKDIR /opt/artifact-server
+
+RUN install -d -m 0755 /usr/local/share/ca-certificates
+
+ADD --checksum=sha256:e5bb2084ccf45087bda1c9bffdea0eb15ee67f0b91646106e466714f9de3c7e3 \
+    https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+    /usr/local/share/ca-certificates/aws-rds-global-bundle.pem
+
+RUN chmod 0444 /usr/local/share/ca-certificates/aws-rds-global-bundle.pem \
+    && mkdir -p /var/lib/artifact-server \
+    && chown 10001:10001 /var/lib/artifact-server
+
+COPY --from=build --chown=10001:10001 /build/dist ./dist
+COPY --from=build --chown=10001:10001 /build/node_modules ./node_modules
+COPY --from=build --chown=10001:10001 /build/package.release.json ./package.json
+
+USER 10001:10001
+
+EXPOSE 8787
+
+ENTRYPOINT ["node", "dist/cli/main.js"]
+CMD ["--help"]

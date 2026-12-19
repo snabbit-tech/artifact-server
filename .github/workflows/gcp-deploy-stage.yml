@@ -35,6 +35,6 @@ jobs:
       environment: stg
       namespace: ${{ inputs.namespace }}
       facets_artifact_name: snabbit-gcp-artifact-server
-      dockerfile: packaging/oci/Dockerfile
+      dockerfile: Dockerfile.wolfi
       docker_context: .
     secrets: inherit
