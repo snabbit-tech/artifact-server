@@ -1,0 +1,30 @@
+name: Wolfi staging runtime
+on:
+  pull_request:
+    branches: [staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: asia-south1-docker.pkg.dev
+          username: _json_key
+          password: ${{ secrets.GAR_READER_KEY }}
+      - name: Build and validate Wolfi runtime
+        env:
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+        run: |
+          set -eu
+          docker build --platform linux/amd64 --secret id=gh_token,env=PACKAGES_READ_TOKEN -f Dockerfile.wolfi -t wolfi-test .
+          docker run --rm --entrypoint /bin/sh wolfi-test -c 'grep -q "^ID=wolfi" /etc/os-release && test "$(id -u)" = 10001'
+          docker run --rm wolfi-test --help
+          docker run --rm --entrypoint node wolfi-test -e 'require("node:sqlite"); require("fs").accessSync("/var/lib/artifact-server", require("fs").constants.W_OK)'
+  full-verification:
+    uses: ./.github/workflows/ci.yml
+    with:
+      tier: release
